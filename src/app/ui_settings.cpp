@@ -683,6 +683,8 @@ void section_actions(AppContext& ctx, Settings& d) {
     ImGui::SameLine();
     if (ImGui::Button("Open logs", px(110, 34))) open_folder(log_directory());
     ImGui::TextDisabled("Logs and crash dumps live in logs\\ - send those when reporting a problem.");
+    ImGui::TextDisabled("Settings are saved to %s, so they carry over to new versions.",
+                        ctx.settings_file.string().c_str());
 
     if (!g_ui.settings_message.empty())
         ImGui::TextWrapped("%s", g_ui.settings_message.c_str());

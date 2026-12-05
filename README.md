@@ -38,7 +38,9 @@ No `-G`: CMake selects the newest installed Visual Studio. Pin it with
 
 The binary lands in `build/Release/outriced.exe`. It resolves `sessions/`,
 `clips/`, `settings.json` and `tools/ffmpeg/` by walking up from the executable,
-so running it from the build folder still uses the top-level directories.
+so running it from the build folder still uses the top-level directories. A
+build run this way reads and writes the repo's own `settings.json`, never the
+one an installed copy uses.
 
 ### Dependencies
 
@@ -70,8 +72,11 @@ powershell -ExecutionPolicy Bypass -File tools/package.ps1
 
 Produces `dist/Outriced.zip` (about 152 MB) containing the exe, SDL3, libmpv,
 ffmpeg and ffprobe. Unzip and run; nothing to install, no PATH setup. On first
-launch it detects the GPU, picks an encoder and capture method, and writes its
-own `settings.json`.
+launch it detects the GPU, picks an encoder and capture method, and writes
+`%LOCALAPPDATA%\Outriced\settings.json`. Settings live there rather than beside
+the exe so a new version picks them up. If that file doesn't exist yet and
+there is a `settings.json` next to the exe (from v0.4.0 or older), it is copied
+over once.
 
 `ffplay.exe` is excluded from the archive. Nothing in the app invokes it.
 
@@ -105,7 +110,9 @@ Three tabs:
 ## Settings
 
 Everything is editable in the Settings tab, and `settings.json` is the same data
-on disk. Anything left blank is resolved by probing the machine on first run.
+on disk. The Settings tab shows where the file is. Anything left blank is
+resolved by probing the machine on first run. Relative folders such as
+`sessions` and `clips` resolve against the folder the exe runs from.
 
 | Key | Default | Notes |
 |---|---|---|

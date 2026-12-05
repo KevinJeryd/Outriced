@@ -21,6 +21,7 @@ struct AppContext {
     ClipExporter* exporter = nullptr;
     SDL_Renderer* renderer = nullptr;
     std::filesystem::path root;
+    std::filesystem::path settings_file;   // see settings_path(); shown in Settings
 
     // DPI scale of the window. Explicit widget sizes are multiplied by this;
     // ImGui's ScaleAllSizes only covers style metrics, not sizes passed by hand.

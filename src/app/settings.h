@@ -137,6 +137,22 @@ struct Settings {
 // that running from build/Release still finds sessions/ next to the source tree.
 std::filesystem::path app_root();
 
+// Where settings.json is read and written.
+//
+// An installed copy keeps it in %LOCALAPPDATA%\Outriced, so it outlives the
+// copy itself: each release is a fresh folder with no settings.json in it, and
+// settings stored beside the exe were lost on every upgrade. On first use, a
+// settings.json found beside the exe is copied there, which carries existing
+// settings across once.
+//
+// A development build (one running from inside a build folder, so app_root()
+// is not the exe's own directory) keeps using <root>/settings.json. Testing a
+// build therefore never reads or changes the real settings.
+//
+// Paths inside the file stay relative where they were, so sessions/, clips/
+// and tools/ still resolve against whichever copy is running.
+std::filesystem::path settings_path(const std::filesystem::path& root);
+
 // Resolves a configured folder: absolute paths are taken as they are, relative
 // ones hang off the app root so a portable copy stays self-contained.
 std::filesystem::path resolve_dir(const std::filesystem::path& root,

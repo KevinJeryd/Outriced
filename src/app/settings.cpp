@@ -1,11 +1,16 @@
 ﻿#include "app/settings.h"
 
 #include <windows.h>
+#include <shlobj.h>
 #include <fstream>
 #include <nlohmann/json.hpp>
 
 #include "capture/displays.h"
 #include "capture/encoders.h"
+#include "platform/log.h"
+
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 
 using nlohmann::json;
 
@@ -50,6 +55,56 @@ std::filesystem::path resolve_dir(const std::filesystem::path& root,
     if (value.empty()) return root;
     std::filesystem::path p(value);
     return p.is_absolute() ? p : root / p;
+}
+
+namespace {
+
+// %LOCALAPPDATA%\Outriced. The environment variable is read first because it is
+// what Windows itself sets for the user, and because it lets a test point the
+// app at a scratch folder instead of the real profile.
+std::filesystem::path config_dir() {
+    wchar_t env[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", env, MAX_PATH);
+    if (n > 0 && n < MAX_PATH)
+        return std::filesystem::path(env) / L"Outriced";
+    PWSTR known = nullptr;
+    std::filesystem::path out;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &known)))
+        out = std::filesystem::path(known) / L"Outriced";
+    CoTaskMemFree(known);
+    return out;
+}
+
+} // namespace
+
+std::filesystem::path settings_path(const std::filesystem::path& root) {
+    const auto beside_exe = root / "settings.json";
+
+    wchar_t buf[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    std::error_code ec;
+    const bool dev_build =
+        !std::filesystem::equivalent(std::filesystem::path(buf).parent_path(), root, ec) || ec;
+    if (dev_build) return beside_exe;
+
+    const auto dir = config_dir();
+    if (dir.empty()) return beside_exe;   // no profile to write to: stay portable
+    std::filesystem::create_directories(dir, ec);
+    const auto file = dir / "settings.json";
+
+    // One-time carry-over from a copy that kept its settings beside the exe.
+    // The original is left where it is: it is the user's file, and an older
+    // version run from that folder still reads it.
+    if (!std::filesystem::exists(file, ec) && std::filesystem::exists(beside_exe, ec)) {
+        std::filesystem::copy_file(beside_exe, file, ec);
+        if (ec) {
+            OC_LOG_W("[app] could not move settings to {} ({}); using {}",
+                     file.string(), ec.message(), beside_exe.string());
+            return beside_exe;
+        }
+        OC_LOG_I("[app] settings moved from {} to {}", beside_exe.string(), file.string());
+    }
+    return file;
 }
 
 Settings Settings::load(const std::filesystem::path& file) {

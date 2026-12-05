@@ -68,7 +68,8 @@ int main(int argc, char** argv) {
     OC_LOG_I("[app] Outriced starting, root={}, elevated={}, codepage={}", root.string(),
              oc::process_is_elevated(), GetACP());
 
-    const auto settings_file = root / "settings.json";
+    const auto settings_file = oc::settings_path(root);
+    OC_LOG_I("[app] settings: {}", settings_file.string());
     oc::Settings settings = oc::Settings::load(settings_file);
 
     // Fills in the encoder on first run and repairs a monitor index that points
@@ -154,6 +155,7 @@ int main(int argc, char** argv) {
     ctx.exporter  = &exporter;
     ctx.renderer  = g_renderer;
     ctx.root      = root;
+    ctx.settings_file = settings_file;
     ctx.ui_scale  = ui_scale > 0.1f ? ui_scale : 1.0f;
     ctx.hotkey_ok        = tray.hotkey_registered();
     ctx.marker_hotkey_ok = tray.marker_hotkey_registered();
