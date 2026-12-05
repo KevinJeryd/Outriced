@@ -54,7 +54,9 @@ powershell -ExecutionPolicy Bypass -File tools/fetch_mpv.ps1
 ```
 
 - **SDL3, Dear ImGui, nlohmann/json**: fetched from source by CMake, nothing to do.
-- **ffmpeg** into `tools/ffmpeg/`. A BtbN `win64-gpl` build, because the capture
+- **ffmpeg** into `tools/ffmpeg/`. A BtbN `win64-gpl` build, pinned to one
+  dated build and checked against its SHA-256 so every release ships the
+  ffmpeg it was tested with. It's a BtbN build because the capture
   pipeline needs `ddagrab`, `vsrc_amf`/`vpp_amf`, a hardware H.264 encoder and
   `libx264` for clip export. A stock ffmpeg is usually missing at least one of
   those, so the app ignores whatever is on PATH and uses this copy. The script

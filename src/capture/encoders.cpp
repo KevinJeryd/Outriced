@@ -4,6 +4,8 @@
 #include <dxgi1_2.h>
 
 #include <algorithm>
+#include <map>
+#include <mutex>
 
 #include "platform/subprocess.h"
 
@@ -201,6 +203,29 @@ bool encoder_works(const std::filesystem::path& ffmpeg, const std::string& encod
     const auto out = run_capture(cmd, 25000);
     // ffmpeg is quiet at -loglevel error when the encode succeeds.
     return out && out->find("rror") == std::string::npos;
+}
+
+bool input_queue_size_supported(const std::filesystem::path& ffmpeg) {
+    static std::mutex mu;
+    static std::map<std::filesystem::path, bool> cache;
+    std::lock_guard lock(mu);
+    if (auto it = cache.find(ffmpeg); it != cache.end()) return it->second;
+
+    std::wstring cmd;
+    auto arg = [&](const std::wstring& a) { cmd += quote_arg(a); cmd += L' '; };
+    arg(ffmpeg.wstring());
+    arg(L"-hide_banner"); arg(L"-loglevel"); arg(L"error");
+    arg(L"-thread_queue_size"); arg(L"8");
+    arg(L"-f"); arg(L"lavfi"); arg(L"-i"); arg(L"anullsrc=d=0.01");
+    arg(L"-f"); arg(L"null"); arg(L"-");
+
+    const auto out = run_capture(cmd, 15000);
+    // If ffmpeg could not be run at all, answer no: leaving the option out
+    // costs a little buffering, passing it to a build that rejects it costs
+    // the whole recording.
+    const bool ok = out && out->find("rror") == std::string::npos;
+    cache[ffmpeg] = ok;
+    return ok;
 }
 
 bool backend_works(const std::filesystem::path& ffmpeg, CaptureBackend backend,

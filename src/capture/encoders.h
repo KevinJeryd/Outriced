@@ -46,6 +46,11 @@ std::vector<EncoderInfo> available_encoders(const std::filesystem::path& ffmpeg)
 // still fail on the day (no driver, headless session, GPU already saturated).
 bool encoder_works(const std::filesystem::path& ffmpeg, const std::string& encoder);
 
+// Whether -thread_queue_size is accepted as an input option. ffmpeg builds from
+// December 2026 on reject it before an -i and refuse to start, so the recorder
+// only passes it when this says yes. Runs ffmpeg once per path, then cached.
+bool input_queue_size_supported(const std::filesystem::path& ffmpeg);
+
 // The ffmpeg fragments that make up a capture pipeline. Built in one place so
 // the runtime probe exercises exactly what the recorder will run.
 struct CapturePipeline {

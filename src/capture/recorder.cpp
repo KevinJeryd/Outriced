@@ -187,6 +187,10 @@ bool Recorder::launch(const std::filesystem::path& file) {
                                          s.draw_mouse, s.encoder,
                                          s.framerate * poll_mult);
 
+    const bool input_queue = input_queue_size_supported(ffmpeg);
+    if (!input_queue)
+        OC_LOG_I("[rec] this ffmpeg rejects -thread_queue_size on inputs; leaving it out");
+
     std::wstring cmd;
     auto arg = [&](const std::wstring& a) { cmd += quote_arg(a); cmd += L' '; };
 
@@ -216,7 +220,7 @@ bool Recorder::launch(const std::filesystem::path& file) {
         // grid those timestamps are the real ones rather than an assumption.
         // The rawvideo demuxer's own option names, not the generic -pix_fmt/-s
         // aliases, so there is no ambiguity about which stage they apply to.
-        arg(L"-thread_queue_size"); arg(L"64");
+        if (input_queue) { arg(L"-thread_queue_size"); arg(L"64"); }
         arg(L"-f");            arg(L"rawvideo");
         arg(L"-pixel_format"); arg(L"nv12");
         arg(L"-video_size");   arg(std::to_wstring(video_->width()) + L"x" +
@@ -285,9 +289,10 @@ bool Recorder::launch(const std::filesystem::path& file) {
     // The generous thread_queue_size is insurance rather than a measured win:
     // the default input queue is only a few packets, and a PCM pipe that briefly
     // outruns it makes ffmpeg block on the shared demux path. Frame-rate runs
-    // here were too noisy to show a difference either way.
+    // here were too noisy to show a difference either way. Newer ffmpeg builds
+    // reject the option on inputs, so it is only passed where it is accepted.
     for (size_t i = 0; i < audio_.size(); ++i) {
-        arg(L"-thread_queue_size"); arg(L"4096");
+        if (input_queue) { arg(L"-thread_queue_size"); arg(L"4096"); }
         arg(L"-f");   arg(to_wide(audio_[i]->sample_format()));
         arg(L"-ar");  arg(std::to_wstring(audio_[i]->sample_rate()));
         arg(L"-ac");  arg(std::to_wstring(audio_[i]->channels()));

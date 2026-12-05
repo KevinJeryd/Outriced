@@ -8,6 +8,13 @@
 #   libx264                     clip export
 # A stock ffmpeg from a package manager is usually missing at least one of these,
 # which is why the app ignores whatever is on PATH and uses this copy.
+#
+# The build is pinned. This used to fetch BtbN's "latest", so every release
+# shipped whichever nightly happened to be current, and v0.5.0 got one that
+# rejected options the recorder passed: recording failed on every attempt.
+# BtbN keeps month-end builds long term, so pin to one of those. To move to a
+# newer one, change the tag, file name and hash together, then check recording
+# and a two-pass clip export with it before releasing.
 param(
     [switch]$Force   # re-download even if tools/ffmpeg already exists
 )
@@ -25,11 +32,20 @@ if ((Test-Path (Join-Path $dest 'bin\ffmpeg.exe')) -and -not $Force) {
 $tmp = Join-Path $env:TEMP ('ffmpeg_' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $tmp | Out-Null
 
-$url     = 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip'
+$tag     = 'autobuild-2026-11-30-12-45'
+$file    = 'ffmpeg-N-129410-g7deb6639f9-win64-gpl.zip'
+$sha256  = '18FBB8BF7AEA6AFD9DEFD850778E71F5944131B7CAB49F5E32931FE8826A3822'
+$url     = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/$tag/$file"
 $archive = Join-Path $tmp 'ffmpeg.zip'
 
-Write-Host 'Downloading ffmpeg (about 170 MB)...'
+Write-Host "Downloading ffmpeg $tag (about 200 MB)..."
 Invoke-WebRequest -Uri $url -OutFile $archive
+
+$got = (Get-FileHash $archive -Algorithm SHA256).Hash
+if ($got -ne $sha256) {
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    throw "ffmpeg download does not match the pinned build (sha256 $got, expected $sha256)"
+}
 
 Write-Host 'Extracting...'
 Expand-Archive -Path $archive -DestinationPath $tmp -Force

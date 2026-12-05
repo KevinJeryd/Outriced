@@ -194,8 +194,11 @@ void ClipExporter::run(Request req, Settings s, std::filesystem::path root) {
         {
             auto arg = [&](const std::wstring& a) { p1 += quote_arg(a); p1 += L' '; };
             arg(L"-b:v"); arg(std::to_wstring(v_kbps) + L"k");
-            arg(L"-pass"); arg(L"1");
-            arg(L"-passlogfile"); arg(passlog.wstring());
+            // :v because ffmpeg builds from December 2026 apply a bare -pass to
+            // the audio encoder too, and pass 2 then fails looking for an audio
+            // stats file that pass 1 (run with -an) never wrote.
+            arg(L"-pass:v"); arg(L"1");
+            arg(L"-passlogfile:v"); arg(passlog.wstring());
             arg(L"-an");
             arg(L"-f"); arg(L"null"); arg(L"-");
         }
@@ -209,8 +212,8 @@ void ClipExporter::run(Request req, Settings s, std::filesystem::path root) {
             arg(L"-b:v");     arg(std::to_wstring(v_kbps) + L"k");
             arg(L"-maxrate"); arg(std::to_wstring((int)(v_kbps * 1.35)) + L"k");
             arg(L"-bufsize"); arg(std::to_wstring(v_kbps * 2) + L"k");
-            arg(L"-pass"); arg(L"2");
-            arg(L"-passlogfile"); arg(passlog.wstring());
+            arg(L"-pass:v"); arg(L"2");
+            arg(L"-passlogfile:v"); arg(passlog.wstring());
         }
         add_output(p2);
         out = run_capture(p2, 900000);
