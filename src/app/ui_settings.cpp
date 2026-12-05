@@ -21,6 +21,7 @@
 #include "capture/recorder.h"
 #include "media/sessions.h"
 #include "app/settings.h"
+#include "platform/autostart.h"
 #include "platform/tray.h"
 
 namespace oc {
@@ -55,6 +56,11 @@ void refresh_settings_draft(AppContext& ctx) {
     g_ui.displays = enumerate_displays();
     g_ui.encoders = available_encoders(ctx.root / ctx.settings->ffmpeg_path);
     g_ui.detected_vendor = vendor_name(detect_vendor());
+
+    const auto autostart = autostart_state();
+    g_ui.autostart_draft = autostart.enabled;
+    g_ui.autostart_other = autostart.other_copy ? autostart.registered
+                                                : std::filesystem::path{};
     g_ui.settings_loaded = true;
 }
 
@@ -467,6 +473,15 @@ void section_folders(AppContext& ctx, Settings& d) {
 void section_auto_record(Settings& d) {
     ImGui::SeparatorText("Auto-record");
 
+    ImGui::Checkbox("Start with Windows", &g_ui.autostart_draft);
+    ImGui::TextDisabled("  Opens in the tray when you sign in, so auto-record is already running.");
+    if (!g_ui.autostart_other.empty()) {
+        // Ticking the box re-points the entry at this copy on Save.
+        ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f),
+                           "  Currently set for another copy: %s",
+                           g_ui.autostart_other.string().c_str());
+    }
+
     ImGui::Checkbox("Start and stop with a game", &d.auto_record_enabled);
     ImGui::TextDisabled("  Watches the process list only. Nothing is injected into the game.");
 
@@ -640,6 +655,19 @@ void section_actions(AppContext& ctx, Settings& d) {
         *ctx.settings = d;
         ctx.settings_dirty = true;
         g_ui.settings_message = "Saved. Capture changes apply to the next recording.";
+
+        // Written only when it actually changes, so an untouched checkbox never
+        // rewrites the entry or clears a choice made in Task Manager.
+        const auto now = autostart_state();
+        if (g_ui.autostart_draft != now.enabled) {
+            if (set_autostart(g_ui.autostart_draft)) {
+                OC_LOG_I("[app] start with Windows {}",
+                         g_ui.autostart_draft ? "enabled" : "disabled");
+                g_ui.autostart_other.clear();
+            } else {
+                g_ui.settings_message = "Saved, but start with Windows could not be changed.";
+            }
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button("Revert", px(100, 34))) {

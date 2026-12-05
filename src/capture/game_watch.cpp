@@ -41,8 +41,13 @@ std::string name_of(DWORD pid) {
     wchar_t buf[MAX_PATH]{};
     DWORD   len = MAX_PATH;
     std::string out;
+    // to_utf8 rather than path::string(): string() converts to the ANSI code
+    // page and throws std::system_error for any character it cannot represent.
+    // This walks every process on the machine, so one program with such a name
+    // anywhere -- nothing to do with us -- crashed Outriced with an uncaught
+    // exception. UTF-8 represents every name and never throws.
     if (QueryFullProcessImageNameW(h, 0, buf, &len))
-        out = normalise(std::filesystem::path(buf).filename().string());
+        out = normalise(to_utf8(std::filesystem::path(buf).filename().wstring()));
     CloseHandle(h);
     return out;
 }

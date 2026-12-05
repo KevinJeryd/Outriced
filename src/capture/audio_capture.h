@@ -40,9 +40,15 @@ public:
     std::string error() const;
 
 private:
-    void run(std::wstring pipe_name, std::string device_id, bool loopback);
+    void run(std::string device_id, bool loopback);
 
     std::string label_;
+
+    // The server end of the pipe, created by start() rather than by the capture
+    // thread. The recorder launches ffmpeg as soon as start() returns, and a
+    // pipe still waiting to be created on another thread is a race ffmpeg can
+    // lose. Owned by the capture thread once it runs, which closes it.
+    void* pipe_ = nullptr;
 
     std::thread       thread_;
     std::atomic<bool> stop_{false};

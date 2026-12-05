@@ -113,9 +113,26 @@ bool AudioCapture::start(const std::wstring& pipe_name,
                                : audio_device_name(device_id);
     if (label_.empty()) label_ = device_id;
 
+    // FILE_FLAG_OVERLAPPED is what lets the capture thread notice stop() while it
+    // waits for ffmpeg to connect. Without it ConnectNamedPipe ignores the
+    // OVERLAPPED it is given and blocks until a client arrives, so an ffmpeg that
+    // died before opening this pipe left stop() joining a thread that would never
+    // return. That hung the UI thread, and auto-record in League reliably hit it.
+    HANDLE pipe = CreateNamedPipeW(pipe_name.c_str(),
+                                   PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
+                                   PIPE_TYPE_BYTE | PIPE_WAIT,
+                                   1,                 // one instance
+                                   1 << 20, 1 << 20,  // 1 MB, rides out encoder hitches
+                                   0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        error_ = "CreateNamedPipe failed";
+        return false;
+    }
+    pipe_ = pipe;
+
     stop_.store(false);
     failed_.store(false);
-    thread_ = std::thread(&AudioCapture::run, this, pipe_name, device_id, loopback);
+    thread_ = std::thread(&AudioCapture::run, this, device_id, loopback);
     return true;
 }
 
@@ -124,32 +141,26 @@ void AudioCapture::stop() {
     if (thread_.joinable()) thread_.join();
 }
 
-void AudioCapture::run(std::wstring pipe_name, std::string device_id, bool loopback) {
+void AudioCapture::run(std::string device_id, bool loopback) {
     auto fail = [&](const char* msg) {
         std::lock_guard lock(err_mutex_);
         if (error_.empty()) error_ = msg;
         failed_.store(true, std::memory_order_relaxed);
     };
 
+    HANDLE pipe = (HANDLE)pipe_;   // made by start(); this thread closes it
+
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     const bool com_owned = SUCCEEDED(hr);
-    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) { fail("CoInitializeEx failed"); return; }
-
-    HANDLE pipe = CreateNamedPipeW(
-        pipe_name.c_str(),
-        PIPE_ACCESS_OUTBOUND,
-        PIPE_TYPE_BYTE | PIPE_WAIT,
-        1,                 // one instance
-        1 << 20, 1 << 20,  // 1 MB buffers, enough to ride out encoder hitches
-        0, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) {
-        fail("CreateNamedPipe failed");
-        if (com_owned) CoUninitialize();
+    if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) {
+        fail("CoInitializeEx failed");
+        CloseHandle(pipe);
         return;
     }
 
-    // ConnectNamedPipe blocks, so poll for the client instead: that keeps stop()
-    // responsive if ffmpeg dies before it ever opens the pipe.
+    // Wait for ffmpeg to connect, checking stop_ as we go. This only works
+    // because start() opened the pipe overlapped; on a synchronous handle the
+    // call below blocks regardless of the OVERLAPPED and stop_ is never seen.
     OVERLAPPED ov{};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     bool connected = false;
@@ -161,7 +172,11 @@ void AudioCapture::run(std::wstring pipe_name, std::string device_id, bool loopb
             while (!stop_.load(std::memory_order_relaxed)) {
                 if (WaitForSingleObject(ov.hEvent, 100) == WAIT_OBJECT_0) { connected = true; break; }
             }
-            if (!connected) CancelIoEx(pipe, &ov);
+            if (!connected) {
+                CancelIoEx(pipe, &ov);
+                DWORD ignored = 0;   // wait for the cancel before ov goes away
+                GetOverlappedResult(pipe, &ov, &ignored, TRUE);
+            }
         }
     } else {
         connected = true;
@@ -179,10 +194,12 @@ void AudioCapture::run(std::wstring pipe_name, std::string device_id, bool loopb
     ComPtr<IAudioCaptureClient> capture;
     WAVEFORMATEX*               mix = nullptr;
 
+    // No FlushFileBuffers: it blocks until the client has read everything, so a
+    // stalled ffmpeg would hang stop() here exactly as ConnectNamedPipe used to.
+    // Losing the last few milliseconds of audio on stop is the better trade.
     auto cleanup = [&] {
         if (mix) CoTaskMemFree(mix);
         CloseHandle(ov.hEvent);
-        FlushFileBuffers(pipe);
         DisconnectNamedPipe(pipe);
         CloseHandle(pipe);
         if (com_owned) CoUninitialize();
@@ -227,11 +244,28 @@ void AudioCapture::run(std::wstring pipe_name, std::string device_id, bool loopb
     DWORD mmcss_index = 0;
     HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Audio", &mmcss_index);
 
+    // An overlapped handle needs an OVERLAPPED on every write. Waiting on it in
+    // slices lets stop() interrupt a write that ffmpeg has stopped draining,
+    // instead of blocking in WriteFile until the pipe breaks.
     auto write_all = [&](const BYTE* data, size_t bytes) -> bool {
         while (bytes > 0) {
+            OVERLAPPED wov{};
+            wov.hEvent = ov.hEvent;
+            ResetEvent(ov.hEvent);
             DWORD wrote = 0;
-            if (!WriteFile(pipe, data, (DWORD)bytes, &wrote, nullptr) || wrote == 0)
-                return false;
+            if (!WriteFile(pipe, data, (DWORD)bytes, &wrote, &wov)) {
+                if (GetLastError() != ERROR_IO_PENDING) return false;
+                while (WaitForSingleObject(ov.hEvent, 100) != WAIT_OBJECT_0) {
+                    if (stop_.load(std::memory_order_relaxed)) {
+                        CancelIoEx(pipe, &wov);
+                        // The kernel may still touch wov until the cancel lands.
+                        GetOverlappedResult(pipe, &wov, &wrote, TRUE);
+                        return false;
+                    }
+                }
+                if (!GetOverlappedResult(pipe, &wov, &wrote, FALSE)) return false;
+            }
+            if (wrote == 0) return false;
             data  += wrote;
             bytes -= wrote;
         }

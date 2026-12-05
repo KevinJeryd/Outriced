@@ -59,6 +59,7 @@ target_sources(outriced PRIVATE
     src/media/clipper.cpp
     src/platform/subprocess.cpp
     src/platform/tray.cpp
+    src/platform/autostart.cpp
     src/media/player.cpp
     src/app/ui.cpp
     src/app/ui_common.cpp
@@ -154,6 +155,24 @@ add_executable(record_test
 target_include_directories(record_test PRIVATE src)
 target_link_libraries(record_test PRIVATE nlohmann_json::nlohmann_json ole32 avrt d3d11 dxgi)
 target_compile_definitions(record_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+
+# Regression tests for the pipe lifetime bugs behind the auto-record freeze.
+# Each test has a deadline, so a regression reports HUNG instead of hanging.
+add_executable(pipe_stop_test
+    tests/pipe_stop_test.cpp
+    src/capture/audio_capture.cpp
+    src/capture/video_capture.cpp
+    src/capture/game_watch.cpp
+    src/capture/audio_devices.cpp
+    src/capture/displays.cpp
+    src/platform/subprocess.cpp
+    src/app/settings.cpp
+    src/capture/encoders.cpp
+    src/platform/log.cpp
+)
+target_include_directories(pipe_stop_test PRIVATE src)
+target_link_libraries(pipe_stop_test PRIVATE nlohmann_json::nlohmann_json ole32 avrt d3d11 dxgi)
+target_compile_definitions(pipe_stop_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 
 add_executable(clip_test
     tests/clip_test.cpp

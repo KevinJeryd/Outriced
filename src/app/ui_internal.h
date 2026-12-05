@@ -107,6 +107,13 @@ struct UiState {
     bool     editing_bitrate    = false;
     bool     bitrate_edit_begin = false;
 
+    // "Start with Windows", as it will be once Save is pressed. Read from the
+    // registry whenever the draft is refreshed rather than kept in settings.json,
+    // so turning it off in Task Manager shows up here instead of being undone.
+    bool                  autostart_draft = false;
+    // Registered for another copy of Outriced, e.g. a folder that was moved.
+    std::filesystem::path autostart_other;
+
     // Tag being typed in the "Add tag" popup. ImGui's InputText writes into a
     // char buffer, and it has to outlive the frame, so it cannot be a local.
     char     tag_input[64] = {};

@@ -162,7 +162,23 @@ bool VideoCapture::start(const std::wstring& pipe_name, const Config& cfg) {
     resolved.width  = out_w_;
     resolved.height = out_h_;
 
-    writer_  = std::thread(&VideoCapture::writer_thread, this, pipe_name);
+    // The pipe is created here, before start() returns, because the recorder
+    // launches ffmpeg straight afterwards. Creating it on the writer thread left
+    // a window in which ffmpeg could look for a pipe that did not exist yet.
+    // FILE_FLAG_OVERLAPPED is what lets that thread notice stop() while it waits.
+    HANDLE pipe = CreateNamedPipeW(pipe_name.c_str(),
+                                   PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
+                                   PIPE_TYPE_BYTE | PIPE_WAIT, 1,
+                                   1 << 22, 1 << 22,   // 4 MB, about one 1080p frame
+                                   0, nullptr);
+    if (pipe == INVALID_HANDLE_VALUE) {
+        std::lock_guard<std::mutex> lk(err_mutex_);
+        error_ = "CreateNamedPipe failed";
+        return false;
+    }
+    pipe_ = pipe;
+
+    writer_  = std::thread(&VideoCapture::writer_thread, this);
     capture_ = std::thread(&VideoCapture::capture_thread, this, resolved);
     return true;
 }
@@ -182,7 +198,7 @@ void VideoCapture::stop() {
     OC_LOG_D("[cap] stopped");
 }
 
-void VideoCapture::writer_thread(std::wstring pipe_name) {
+void VideoCapture::writer_thread() {
     auto fail = [&](const char* what) {
         {
             std::lock_guard<std::mutex> lk(err_mutex_);
@@ -191,15 +207,7 @@ void VideoCapture::writer_thread(std::wstring pipe_name) {
         failed_.store(true, std::memory_order_relaxed);
     };
 
-    // FILE_FLAG_OVERLAPPED is what makes the OVERLAPPED below mean anything. On
-    // a synchronous handle ConnectNamedPipe ignores it and blocks outright, so
-    // stop() could never join this thread if ffmpeg exited before connecting.
-    HANDLE pipe = CreateNamedPipeW(pipe_name.c_str(),
-                                   PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
-                                   PIPE_TYPE_BYTE | PIPE_WAIT, 1,
-                                   1 << 22, 1 << 22,   // 4 MB, about one 1080p frame
-                                   0, nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) { fail("CreateNamedPipe failed"); return; }
+    HANDLE pipe = (HANDLE)pipe_;   // made by start(); this thread closes it
 
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!ev) { CloseHandle(pipe); fail("CreateEvent failed"); return; }
@@ -214,13 +222,20 @@ void VideoCapture::writer_thread(std::wstring pipe_name) {
         if (err == ERROR_PIPE_CONNECTED) {
             connected = true;
         } else if (err == ERROR_IO_PENDING) {
-            // Bounded: if ffmpeg never opens its side it has died on its command
-            // line, and waiting forever would only hide that.
-            for (int waited = 0; waited < 150; ++waited) {
-                if (stop_.load(std::memory_order_relaxed)) break;
+            // No deadline. This used to give up after 15 s, on the theory that
+            // an ffmpeg that slow had died on its command line. It had not: with
+            // League loading, launching the 139 MB ffmpeg.exe took 35 s, the
+            // pipe was gone by the time it looked, and the recording failed.
+            // A dead ffmpeg is caught by the recorder's process check, which
+            // then calls stop(), and stop_ ends this wait.
+            while (!stop_.load(std::memory_order_relaxed)) {
                 if (WaitForSingleObject(ev, 100) == WAIT_OBJECT_0) { connected = true; break; }
             }
-            if (!connected) CancelIoEx(pipe, &ov);
+            if (!connected) {
+                CancelIoEx(pipe, &ov);
+                DWORD ignored = 0;   // wait for the cancel before ov goes away
+                GetOverlappedResult(pipe, &ov, &ignored, TRUE);
+            }
         }
     }
     if (!connected) {
@@ -246,6 +261,10 @@ void VideoCapture::writer_thread(std::wstring pipe_name) {
                     if (WaitForSingleObject(ev, 200) == WAIT_OBJECT_0) break;
                     if (stop_.load(std::memory_order_relaxed)) {
                         CancelIoEx(pipe, &wov);
+                        // wov lives on this stack frame, and the kernel may write
+                        // to it until the cancel completes. Returning first would
+                        // let it write into whatever reuses that memory.
+                        GetOverlappedResult(pipe, &wov, &wrote, TRUE);
                         return false;
                     }
                 }
@@ -312,10 +331,17 @@ void VideoCapture::capture_thread(Config cfg) {
         return;
     }
 
+    // May leave `dupl` null. Reopening routinely fails for a while during the
+    // very events that lose the duplication -- a fullscreen game being alt-tabbed
+    // out of, a UAC prompt, a mode change -- so every use below checks for null.
+    // v0.4.0 did not, and crashed calling AcquireNextFrame on a null pointer.
     ComPtr<IDXGIOutputDuplication> dupl;
+    HRESULT last_open_hr = S_OK;
     auto open_duplication = [&]() -> bool {
         dupl.Reset();
-        return SUCCEEDED(output->DuplicateOutput(device.Get(), &dupl)) && dupl;
+        last_open_hr = output->DuplicateOutput(device.Get(), &dupl);
+        if (FAILED(last_open_hr)) dupl.Reset();
+        return dupl != nullptr;
     };
     if (!open_duplication()) {
         fail("DuplicateOutput failed; another capture tool may hold this monitor");
@@ -460,6 +486,7 @@ void VideoCapture::capture_thread(Config cfg) {
     long long next_tick = now.QuadPart + period;
     bool have_frame = false;
     std::vector<uint8_t> scratch;
+    long long next_reopen_ms = 0;   // when the next reopen attempt is allowed
 
     while (!stop_.load(std::memory_order_relaxed)) {
         bool got_new = false;
@@ -475,6 +502,23 @@ void VideoCapture::capture_thread(Config cfg) {
             if (rem_ms < 1.5) break;   // let the grid timer land the last fraction
             const DWORD wait_ms = (DWORD)(rem_ms - 1.0);
 
+            // Duplication lost and not yet back. Keep the grid turning, so the
+            // previous frame goes out again and ffmpeg's timeline stays in step
+            // with the audio, and retry a few times a second until the desktop
+            // lets us back in.
+            if (!dupl) {
+                const long long ms = (long long)GetTickCount64();
+                if (ms >= next_reopen_ms) {
+                    if (open_duplication()) {
+                        OC_LOG_I("[cap] desktop duplication restored");
+                        continue;
+                    }
+                    next_reopen_ms = ms + 250;
+                }
+                Sleep(std::min<DWORD>(wait_ms, 20));
+                continue;
+            }
+
             DXGI_OUTDUPL_FRAME_INFO info{};
             ComPtr<IDXGIResource> res;
             const HRESULT hr = dupl->AcquireNextFrame(wait_ms, &info, &res);
@@ -485,8 +529,11 @@ void VideoCapture::capture_thread(Config cfg) {
                 // ddagrab path had to restart ffmpeg and split the session.
                 if (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_INVALID_CALL) {
                     resets_.fetch_add(1, std::memory_order_relaxed);
-                    Sleep(50);
-                    if (!open_duplication()) { Sleep(200); }
+                    if (!open_duplication()) {
+                        OC_LOG_W("[cap] desktop duplication lost (0x{:08X}); retrying",
+                                 (unsigned)last_open_hr);
+                        next_reopen_ms = (long long)GetTickCount64() + 50;
+                    }
                     break;
                 }
                 fail("AcquireNextFrame failed");

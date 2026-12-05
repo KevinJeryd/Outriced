@@ -17,6 +17,12 @@ void log_shutdown();
 // log. Call once, as early as possible.
 void install_crash_handler();
 
+// Writes `hang_<timestamp>.dmp` beside the log, capturing every thread's stack
+// as it stands, and returns its path. A freeze is not an exception, so the crash
+// handler never sees one, and killing a frozen process runs none of its code:
+// without this, a hang leaves no evidence at all.
+std::filesystem::path write_hang_dump();
+
 void log_write(LogLevel level, std::string_view message);
 
 template <class... Args>

@@ -10,6 +10,13 @@
     <windowsSettings>
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <!-- Makes this process's ANSI code page UTF-8 (Windows 10 1903+). Every
+           std::filesystem::path::string() then converts to UTF-8 instead of the
+           system code page, which throws on any character it cannot represent.
+           One process with such a name crashed game detection, and the same
+           conversion appears in twenty-odd other places. It also makes paths
+           read from settings.json, which is UTF-8, decode correctly. -->
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
     </windowsSettings>
   </application>
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">

@@ -9,6 +9,10 @@
 namespace oc {
 namespace {
 
+// The class of the hidden tray window. claim_single_instance finds a running
+// copy by it, so the two must agree.
+constexpr wchar_t kTrayClass[] = L"OutricedTray";
+
 constexpr UINT WM_OC_TRAY   = WM_APP + 1;
 constexpr UINT WM_OC_QUIT   = WM_APP + 2;
 constexpr UINT WM_OC_UPDATE = WM_APP + 3;
@@ -157,7 +161,7 @@ void Tray::run(unsigned mods, unsigned vk, unsigned marker_mods, unsigned marker
     wc.cbSize        = sizeof(wc);
     wc.lpfnWndProc   = wnd_proc;
     wc.hInstance     = GetModuleHandleW(nullptr);
-    wc.lpszClassName = L"OutricedTray";
+    wc.lpszClassName = kTrayClass;
     RegisterClassExW(&wc);
 
     // A message-only window still receives hotkeys and tray callbacks.
@@ -216,9 +220,30 @@ bool claim_single_instance() {
     static HANDLE lock = CreateMutexW(nullptr, TRUE, L"Local\\OutricedSingleInstance");
     const bool taken = lock && GetLastError() == ERROR_ALREADY_EXISTS;
     if (taken) {
-        // Ask whoever holds it to come to the front, so launching again behaves
+        // Ask the running copy to come to the front, so launching again behaves
         // like clicking the tray icon rather than doing nothing at all.
-        PostMessageW(HWND_BROADCAST, oc_show_message(), 0, 0);
+        //
+        // Sent straight to its tray window, not broadcast. That window is
+        // message-only (HWND_MESSAGE), and message-only windows never receive
+        // HWND_BROADCAST, so the broadcast this used to send went nowhere and a
+        // second launch did nothing visible. It mattered little until Outriced
+        // could start hidden with Windows; now it is how the window gets opened.
+        //
+        // Retried briefly: if both copies were started together, the first may
+        // not have made its tray window yet.
+        for (int i = 0; i < 20; ++i) {
+            if (HWND w = FindWindowExW(HWND_MESSAGE, nullptr, kTrayClass, nullptr)) {
+                // This process is the one the user just launched, so it holds the
+                // right to take the foreground. Without handing it over, the
+                // window opens behind whatever was focused.
+                DWORD pid = 0;
+                GetWindowThreadProcessId(w, &pid);
+                AllowSetForegroundWindow(pid);
+                PostMessageW(w, oc_show_message(), 0, 0);
+                break;
+            }
+            Sleep(100);
+        }
     }
     return !taken;
 }

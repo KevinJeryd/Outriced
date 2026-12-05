@@ -5,6 +5,9 @@
 
 #include <windows.h>
 
+#include <atomic>
+#include <thread>
+
 #include "media/clipper.h"
 #include "platform/log.h"
 #include "capture/displays.h"
@@ -15,6 +18,8 @@
 #include "media/sessions.h"
 #include "app/settings.h"
 #include "platform/tray.h"
+#include "platform/autostart.h"
+#include "platform/subprocess.h"
 #include "app/ui.h"
 
 namespace {
@@ -39,11 +44,17 @@ void surface_window() {
 
 } // namespace
 
-int main(int, char**) {
+int main(int argc, char** argv) {
     // Before the window, the tray or the log: a second copy would register no
     // hotkey (RegisterHotKey is first-come) and then look broken.
     if (!oc::claim_single_instance())
         return 0;
+
+    // Passed by the "start with Windows" entry: sit in the tray rather than
+    // opening a window at every sign-in. A launch by hand still opens normally.
+    bool background = false;
+    for (int i = 1; i < argc; ++i)
+        if (oc::to_wide(argv[i]) == oc::kBackgroundArg) background = true;
 
     const auto root = oc::app_root();
 
@@ -51,8 +62,11 @@ int main(int, char**) {
     // impossible to diagnose without a dump.
     oc::log_init(root);
     oc::install_crash_handler();
-    OC_LOG_I("[app] Outriced starting, root={}, elevated={}", root.string(),
-             oc::process_is_elevated());
+    // codepage should read 65001 (UTF-8), from the manifest. Anything else means
+    // the manifest was not applied, and path::string() can throw again on
+    // characters outside that code page.
+    OC_LOG_I("[app] Outriced starting, root={}, elevated={}, codepage={}", root.string(),
+             oc::process_is_elevated(), GetACP());
 
     const auto settings_file = root / "settings.json";
     oc::Settings settings = oc::Settings::load(settings_file);
@@ -69,7 +83,12 @@ int main(int, char**) {
 
     // Opens as a normal window. Closing it hides to the tray, where the recorder
     // keeps running; Quit from the tray menu exits for real.
-    g_window = SDL_CreateWindow("Outriced", 1180, 760, SDL_WINDOW_RESIZABLE);
+    // Created hidden in background mode: SDL shows a window at creation unless
+    // told otherwise, so leaving out surface_window() alone would not keep it
+    // in the tray. The tray icon, or launching the exe again, brings it up.
+    SDL_WindowFlags window_flags = SDL_WINDOW_RESIZABLE;
+    if (background) window_flags |= SDL_WINDOW_HIDDEN;
+    g_window = SDL_CreateWindow("Outriced", 1180, 760, window_flags);
     if (!g_window) {
         MessageBoxA(nullptr, SDL_GetError(), "Outriced", MB_ICONERROR);
         SDL_Quit();
@@ -142,7 +161,8 @@ int main(int, char**) {
 
     oc::request_session_refresh(ctx);
     oc::request_clip_refresh(ctx);
-    surface_window();
+    if (background) OC_LOG_I("[app] started in the background (start with Windows)");
+    else            surface_window();
 
     auto stop_recording = [&](bool surface) {
         const int resumes = recorder.resume_count();
@@ -239,8 +259,44 @@ int main(int, char**) {
         }
     };
 
+    // Hang watchdog. A frozen UI thread produces no crash dump, and killing it
+    // runs none of our code, so a freeze used to leave nothing behind but a log
+    // that simply stops. This thread notices when the main loop has not turned
+    // for a minute and writes a dump of every thread's stack while the hang is
+    // still in progress.
+    //
+    // A minute, because the UI thread does block legitimately for a while:
+    // launching ffmpeg took 35 s with League loading, and stopping waits up to
+    // 17 s for ffmpeg to finalise. A false alarm only costs a dump on disk.
+    const DWORD          ui_thread_id = GetCurrentThreadId();
+    std::atomic<Uint64>  heartbeat_ms{SDL_GetTicks()};
+    std::atomic<bool>    watchdog_stop{false};
+    OC_LOG_I("[watchdog] watching UI thread {}", ui_thread_id);
+    std::thread watchdog([&] {
+        constexpr Uint64 kHangMs = 60000;
+        bool reported = false;
+        while (!watchdog_stop.load(std::memory_order_relaxed)) {
+            Sleep(250);
+            const Uint64 stalled = SDL_GetTicks() - heartbeat_ms.load(std::memory_order_relaxed);
+            if (!reported && stalled > kHangMs) {
+                // The dump first, then the log line: if the UI thread is stuck
+                // holding the log's lock, the line never gets written, and the
+                // dump is the part that matters.
+                const auto path = oc::write_hang_dump();
+                OC_LOG_E("[watchdog] UI thread {} has not responded for {} s; hang dump: {}",
+                         ui_thread_id, stalled / 1000, path.string());
+                reported = true;
+            } else if (reported && stalled < 2000) {
+                OC_LOG_W("[watchdog] UI thread {} responding again", ui_thread_id);
+                reported = false;
+            }
+        }
+    });
+
     bool running = true;
     while (running) {
+        heartbeat_ms.store(SDL_GetTicks(), std::memory_order_relaxed);
+
         // How long to sleep is a *polling* decision, not a rendering one. Several
         // things are serviced once per iteration and their latency is this
         // period: the tray's hotkey queue, the check that notices ffmpeg has
@@ -416,6 +472,11 @@ int main(int, char**) {
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), g_renderer);
         SDL_RenderPresent(g_renderer);
     }
+
+    // Stopped before the recorder: a final stop legitimately waits on ffmpeg,
+    // and the loop is no longer turning to keep the heartbeat fresh.
+    watchdog_stop.store(true, std::memory_order_relaxed);
+    watchdog.join();
 
     if (recorder.recording()) recorder.stop();
     overlay.hide();

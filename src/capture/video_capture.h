@@ -68,7 +68,7 @@ public:
 
 private:
     void capture_thread(Config cfg);
-    void writer_thread(std::wstring pipe_name);
+    void writer_thread();
 
     // Bounded hand-off between the capture grid and the pipe writer. Held by
     // pointer so the queue's containers stay out of this header.
@@ -79,6 +79,10 @@ private:
 
     std::thread       capture_;
     std::thread       writer_;
+
+    // Server end of the pipe. Created by start() so it exists before ffmpeg is
+    // launched; owned and closed by the writer thread from then on.
+    void*             pipe_ = nullptr;
     std::atomic<bool> stop_{false};
     std::atomic<bool> failed_{false};
     std::atomic<bool> connected_{false};

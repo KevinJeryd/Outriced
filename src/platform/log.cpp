@@ -33,14 +33,17 @@ std::string timestamp() {
     return std::format("{:%H:%M:%S}", std::chrono::floor<std::chrono::milliseconds>(local));
 }
 
-// Writes a minidump beside the log. Deliberately does almost nothing else: this
-// runs after the process is already broken, so every extra call is a chance to
-// fault again before the dump is on disk.
-LONG WINAPI crash_filter(EXCEPTION_POINTERS* info) {
+// Writes a minidump beside the log as `<prefix>_<timestamp>.dmp` and returns its
+// path. Used both for crashes, where `info` describes the fault, and for hangs,
+// where it is null and the interesting thread is identified in the log instead.
+// Deliberately does almost nothing else: on the crash path the process is
+// already broken, and every extra call is a chance to fault again before the
+// dump is on disk.
+std::filesystem::path write_dump(const wchar_t* prefix, EXCEPTION_POINTERS* info) {
     wchar_t path[MAX_PATH]{};
     const auto now   = std::chrono::system_clock::now();
     const auto local = std::chrono::current_zone()->to_local(now);
-    const auto name  = std::format(L"crash_{:%Y-%m-%d_%H-%M-%S}.dmp",
+    const auto name  = std::format(L"{}_{:%Y-%m-%d_%H-%M-%S}.dmp", prefix,
                                    std::chrono::floor<std::chrono::seconds>(local));
     const auto full  = (g_dir.empty() ? std::filesystem::path(L".") : g_dir) / name;
     wcsncpy_s(path, full.wstring().c_str(), _TRUNCATE);
@@ -69,6 +72,11 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* info) {
                           info ? &mei : nullptr, nullptr, nullptr);
         CloseHandle(f);
     }
+    return full;
+}
+
+LONG WINAPI crash_filter(EXCEPTION_POINTERS* info) {
+    const auto full = write_dump(L"crash", info);
 
     if (g_open) {
         const DWORD code = info && info->ExceptionRecord
@@ -86,6 +94,8 @@ LONG WINAPI crash_filter(EXCEPTION_POINTERS* info) {
 } // namespace
 
 std::filesystem::path log_directory() { return g_dir; }
+
+std::filesystem::path write_hang_dump() { return write_dump(L"hang", nullptr); }
 
 void log_init(const std::filesystem::path& root) {
     std::lock_guard lock(g_mutex);
